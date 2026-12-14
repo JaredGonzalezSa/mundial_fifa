@@ -127,7 +127,7 @@ export default function App() {
             </div>
           </button>
 
-          <nav className="flex flex-wrap items-center gap-1.5">
+          <nav className="hidden sm:flex items-center gap-1.5">
             {(
               [
                 { id: 'home', label: 'Inicio', icon: Home },
@@ -178,11 +178,26 @@ export default function App() {
               )}
             </button>
           </nav>
+          {/* Mobile sound toggle in header */}
+          <button
+            type="button"
+            onClick={() =>
+              setState((prev) => ({ ...prev, soundEnabled: !prev.soundEnabled }))
+            }
+            title={state.soundEnabled ? 'Silenciar efectos de sonido' : 'Activar sonidos de ruleta'}
+            className="sm:hidden p-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 hover:text-amber-300 cursor-pointer"
+          >
+            {state.soundEnabled ? (
+              <Volume2 className="w-4 h-4" />
+            ) : (
+              <VolumeX className="w-4 h-4 text-slate-500" />
+            )}
+          </button>
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-6 sm:py-8">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-4 py-5 sm:py-8 pb-24 sm:pb-8">
         {/* ================= HOME VIEW ================= */}
         {nav === 'home' && (
           <div className="space-y-8">
@@ -450,13 +465,50 @@ export default function App() {
       </main>
 
       {/* Footer */}
-      <footer className="border-t border-slate-800/70 py-4 px-4 text-center text-[11px] text-slate-500">
+      <footer className="border-t border-slate-800/70 py-4 px-4 pb-24 sm:pb-4 text-center text-[11px] text-slate-500">
         <span className="inline-flex items-center gap-1.5">
           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-          Guardado automático en tu navegador · Usa "Exportar Respaldo" en Historial para transferir tus
-          torneos a otro dispositivo.
+          Plataforma Mundial FIFA · Optimizada para móvil y escritorio.
         </span>
       </footer>
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav className="sm:hidden fixed bottom-0 inset-x-0 z-40 bg-slate-950/95 backdrop-blur-md border-t border-slate-800 px-2 py-1.5 grid grid-cols-4 gap-1">
+        {(
+          [
+            { id: 'home', label: 'Inicio', icon: Home },
+            {
+              id: 'active',
+              label: 'Torneo',
+              icon: Play,
+              badge: activeTournament?.status === 'in_progress',
+            },
+            { id: 'roulettes', label: 'Ruletas', icon: Disc3 },
+            { id: 'history', label: 'Historial', icon: History },
+          ] as const
+        ).map((item) => {
+          const Icon = item.icon;
+          const isSelected = nav === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setNav(item.id)}
+              className={`relative py-2 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-bold transition cursor-pointer ${
+                isSelected
+                  ? 'bg-amber-500/20 text-amber-300'
+                  : 'text-slate-400 active:bg-slate-800'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              <span>{item.label}</span>
+              {'badge' in item && item.badge && (
+                <span className="w-2 h-2 rounded-full bg-emerald-400 absolute top-1.5 right-4" />
+              )}
+            </button>
+          );
+        })}
+      </nav>
 
       {/* Create Tournament Modal */}
       {createModalMode && (

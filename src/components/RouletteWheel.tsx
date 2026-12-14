@@ -96,12 +96,25 @@ export const RouletteWheel: React.FC<RouletteWheelProps> = ({
   size = 370,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const rotationRef = useRef<number>(0);
   const animFrameRef = useRef<number | null>(null);
   const [isSpinning, setIsSpinning] = useState(false);
   const [fastMode, setFastMode] = useState(false);
   const [currentPointerLabel, setCurrentPointerLabel] = useState<string>('');
   const [lastWinner, setLastWinner] = useState<WheelItem | null>(null);
+  const [responsiveSize, setResponsiveSize] = useState<number>(size);
+
+  useEffect(() => {
+    const updateSize = () => {
+      const containerW = containerRef.current?.clientWidth ?? window.innerWidth - 48;
+      const clamped = Math.max(250, Math.min(size, Math.floor(containerW - 8)));
+      setResponsiveSize(clamped);
+    };
+    updateSize();
+    window.addEventListener('resize', updateSize);
+    return () => window.removeEventListener('resize', updateSize);
+  }, [size]);
 
   const slices = useMemo(() => buildInterleavedSlices(items), [items]);
   const totalSlices = slices.length;
@@ -122,7 +135,7 @@ export const RouletteWheel: React.FC<RouletteWheelProps> = ({
     if (!ctx) return;
 
     const dpr = window.devicePixelRatio || 1;
-    const displaySize = size;
+    const displaySize = responsiveSize;
     if (canvas.width !== displaySize * dpr || canvas.height !== displaySize * dpr) {
       canvas.width = displaySize * dpr;
       canvas.height = displaySize * dpr;
@@ -248,7 +261,7 @@ export const RouletteWheel: React.FC<RouletteWheelProps> = ({
       setCurrentPointerLabel(`${current.item.icon ? current.item.icon + ' ' : ''}${current.item.label}`);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [slices, size]);
+  }, [slices, responsiveSize]);
 
   useEffect(() => {
     return () => {
@@ -316,7 +329,7 @@ export const RouletteWheel: React.FC<RouletteWheelProps> = ({
   };
 
   return (
-    <div className="flex flex-col items-center">
+    <div ref={containerRef} className="w-full flex flex-col items-center">
       {(title || subtitle) && (
         <div className="text-center mb-3">
           {title && <h3 className="text-lg font-bold text-white font-display">{title}</h3>}
@@ -363,7 +376,7 @@ export const RouletteWheel: React.FC<RouletteWheelProps> = ({
 
         <canvas
           ref={canvasRef}
-          style={{ width: size, height: size }}
+          style={{ width: responsiveSize, height: responsiveSize }}
           className={`rounded-full shadow-[0_0_50px_rgba(15,23,42,0.9)] transition-transform ${
             isSpinning ? 'scale-[1.01]' : ''
           }`}
