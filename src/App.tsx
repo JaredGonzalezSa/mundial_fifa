@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Trophy,
   Shield,
@@ -11,11 +11,22 @@ import {
   Play,
   Crown,
   Sparkles,
-  CheckCircle2,
   Clock,
+  Cloud,
+  CloudOff,
+  Loader2,
+  RefreshCw,
 } from 'lucide-react';
-import { AppState, Player, Tournament, TournamentMode, WorldCupConfig } from './types';
-import { getInitialState, saveState } from './utils/storage';
+import { AppState, Player, TeamEntry, Tournament, TournamentMode, WorldCupConfig } from './types';
+import { getEmptyAppState } from './utils/storage';
+import {
+  deleteTournamentCloud,
+  fetchCloudState,
+  importStateToCloud,
+  saveSettingsCloud,
+  subscribeToCloudChanges,
+  upsertTournamentCloud,
+} from './utils/cloudStorage';
 import {
   computeHistoricalStats,
   createRegularLeagueTournament,
@@ -31,13 +42,92 @@ import { SandboxRouletteView } from './components/SandboxRouletteView';
 type NavTab = 'home' | 'active' | 'roulettes' | 'history';
 
 export default function App() {
-  const [state, setState] = useState<AppState>(() => getInitialState());
+  const [state, setState] = useState<AppState>(() => getEmptyAppState());
   const [nav, setNav] = useState<NavTab>('home');
   const [createModalMode, setCreateModalMode] = useState<TournamentMode | null>(null);
 
+  // Cloud sync UI state
+  const [loadingCloud, setLoadingCloud] = useState<boolean>(true);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [syncingCount, setSyncingCount] = useState<number>(0);
+  const [realtimeConnected, setRealtimeConnected] = useState<boolean>(false);
+
+  const loadFromCloud = useCallback(async () => {
+    setLoadingCloud(true);
+    setCloudError(null);
+    try {
+      const cloudState = await fetchCloudState();
+      setState((prev) => ({ ...cloudState, soundEnabled: prev.soundEnabled }));
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'No se pudo conectar con la nube.');
+    } finally {
+      setLoadingCloud(false);
+    }
+  }, []);
+
   useEffect(() => {
-    saveState(state);
-  }, [state]);
+    loadFromCloud();
+  }, [loadFromCloud]);
+
+  // Subscribe to live Realtime updates across all 3 devices
+  useEffect(() => {
+    const unsubscribe = subscribeToCloudChanges({
+      onTournamentUpsert: (incoming) => {
+        setState((prev) => {
+          const exists = prev.tournaments.some((t) => t.id === incoming.id);
+          const nextTournaments = exists
+            ? prev.tournaments.map((t) => (t.id === incoming.id ? incoming : t))
+            : [incoming, ...prev.tournaments];
+          return { ...prev, tournaments: nextTournaments };
+        });
+      },
+      onTournamentDelete: (deletedId) => {
+        setState((prev) => {
+          const remaining = prev.tournaments.filter((t) => t.id !== deletedId);
+          return {
+            ...prev,
+            tournaments: remaining,
+            activeTournamentId:
+              prev.activeTournamentId === deletedId
+                ? remaining[0]?.id ?? null
+                : prev.activeTournamentId,
+          };
+        });
+      },
+      onSettingsUpdate: (settings) => {
+        setState((prev) => ({
+          ...prev,
+          defaultPlayers:
+            Array.isArray(settings.defaultPlayers) && settings.defaultPlayers.length === 3
+              ? settings.defaultPlayers
+              : prev.defaultPlayers,
+          nationalPoolTemplate:
+            Array.isArray(settings.nationalPoolTemplate) && settings.nationalPoolTemplate.length > 0
+              ? settings.nationalPoolTemplate
+              : prev.nationalPoolTemplate,
+          clubPoolTemplate:
+            Array.isArray(settings.clubPoolTemplate) && settings.clubPoolTemplate.length > 0
+              ? settings.clubPoolTemplate
+              : prev.clubPoolTemplate,
+        }));
+      },
+      onStatusChange: (connected) => setRealtimeConnected(connected),
+    });
+
+    return unsubscribe;
+  }, []);
+
+  const runCloudWrite = useCallback(async (fn: () => Promise<void>) => {
+    setSyncingCount((c) => c + 1);
+    setCloudError(null);
+    try {
+      await fn();
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Error sincronizando con la nube');
+    } finally {
+      setSyncingCount((c) => Math.max(0, c - 1));
+    }
+  }, []);
 
   const activeTournament = useMemo(
     () => state.tournaments.find((t) => t.id === state.activeTournamentId) ?? null,
@@ -70,6 +160,13 @@ export default function App() {
         ? createWorldCupTournament(name, players, state.nationalPoolTemplate, wcConfig)
         : createRegularLeagueTournament(name, players, state.clubPoolTemplate);
 
+    const nextSettings = {
+      defaultPlayers: players,
+      nationalPoolTemplate: state.nationalPoolTemplate,
+      clubPoolTemplate: state.clubPoolTemplate,
+      activeTournamentId: newTournament.id,
+    };
+
     setState((prev) => ({
       ...prev,
       defaultPlayers: players,
@@ -78,6 +175,13 @@ export default function App() {
     }));
     setCreateModalMode(null);
     setNav('active');
+
+    runCloudWrite(async () => {
+      await Promise.all([
+        upsertTournamentCloud(newTournament),
+        saveSettingsCloud(nextSettings),
+      ]);
+    });
   };
 
   const handleUpdateTournament = (updated: Tournament) => {
@@ -85,30 +189,95 @@ export default function App() {
       ...prev,
       tournaments: prev.tournaments.map((t) => (t.id === updated.id ? updated : t)),
     }));
+    runCloudWrite(() => upsertTournamentCloud(updated));
   };
 
   const handleOpenTournament = (id: string) => {
     setState((prev) => ({ ...prev, activeTournamentId: id }));
     setNav('active');
+    runCloudWrite(() =>
+      saveSettingsCloud({
+        defaultPlayers: state.defaultPlayers,
+        nationalPoolTemplate: state.nationalPoolTemplate,
+        clubPoolTemplate: state.clubPoolTemplate,
+        activeTournamentId: id,
+      })
+    );
   };
 
   const handleDeleteTournament = (id: string) => {
-    setState((prev) => {
-      const remaining = prev.tournaments.filter((t) => t.id !== id);
-      return {
-        ...prev,
-        tournaments: remaining,
-        activeTournamentId:
-          prev.activeTournamentId === id ? remaining[0]?.id ?? null : prev.activeTournamentId,
-      };
+    const remaining = state.tournaments.filter((t) => t.id !== id);
+    const nextActiveId =
+      state.activeTournamentId === id ? remaining[0]?.id ?? null : state.activeTournamentId;
+
+    setState((prev) => ({
+      ...prev,
+      tournaments: remaining,
+      activeTournamentId: nextActiveId,
+    }));
+
+    runCloudWrite(async () => {
+      await deleteTournamentCloud(id);
+      if (nextActiveId !== state.activeTournamentId) {
+        await saveSettingsCloud({
+          defaultPlayers: state.defaultPlayers,
+          nationalPoolTemplate: state.nationalPoolTemplate,
+          clubPoolTemplate: state.clubPoolTemplate,
+          activeTournamentId: nextActiveId,
+        });
+      }
     });
   };
+
+  const handleUpdateTemplates = (patch: {
+    nationalPoolTemplate?: TeamEntry[];
+    clubPoolTemplate?: TeamEntry[];
+  }) => {
+    const nextNational = patch.nationalPoolTemplate ?? state.nationalPoolTemplate;
+    const nextClubs = patch.clubPoolTemplate ?? state.clubPoolTemplate;
+    setState((prev) => ({
+      ...prev,
+      nationalPoolTemplate: nextNational,
+      clubPoolTemplate: nextClubs,
+    }));
+    runCloudWrite(() =>
+      saveSettingsCloud({
+        defaultPlayers: state.defaultPlayers,
+        nationalPoolTemplate: nextNational,
+        clubPoolTemplate: nextClubs,
+        activeTournamentId: state.activeTournamentId,
+      })
+    );
+  };
+
+  const handleImportState = (imported: AppState) => {
+    setState(imported);
+    setNav('history');
+    runCloudWrite(() => importStateToCloud(imported));
+  };
+
+  if (loadingCloud) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center px-4 text-center gap-4">
+        <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-amber-400 to-orange-500 flex items-center justify-center shadow-xl shadow-amber-500/25">
+          <Trophy className="w-9 h-9 text-slate-950" />
+        </div>
+        <div className="flex items-center gap-2 text-amber-200 font-display font-bold text-lg">
+          <Loader2 className="w-5 h-5 animate-spin text-amber-400" />
+          Conectando con la base de datos en la nube…
+        </div>
+        <p className="text-xs text-slate-400 max-w-xs">
+          Cargando torneos, ruletas e historial oficial de Adrián, Julián y Jared.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen flex flex-col">
       {/* Top Navbar */}
       <header className="sticky top-0 z-40 bg-slate-950/85 backdrop-blur-md border-b border-slate-800/80">
-        <div className="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="max-w-7xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
           <button
             type="button"
             onClick={() => setNav('home')}
@@ -121,12 +290,13 @@ export default function App() {
               <div className="font-display font-black text-base sm:text-lg leading-tight text-white">
                 Mundial FIFA
               </div>
-              <div className="text-[11px] text-slate-400 leading-tight">
-                Adrián · Julián · Jared
+              <div className="text-[11px] text-slate-400 leading-tight flex items-center gap-1.5">
+                <span>Adrián · Julián · Jared</span>
               </div>
             </div>
           </button>
 
+          {/* Desktop Navigation */}
           <nav className="hidden sm:flex items-center gap-1.5">
             {(
               [
@@ -163,6 +333,37 @@ export default function App() {
               );
             })}
 
+            {/* Cloud sync status pill */}
+            <button
+              type="button"
+              onClick={loadFromCloud}
+              title="Recargar datos desde la nube"
+              className={`ml-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold border flex items-center gap-1.5 cursor-pointer transition ${
+                cloudError
+                  ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                  : syncingCount > 0
+                  ? 'bg-amber-500/15 border-amber-400/40 text-amber-200'
+                  : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+              }`}
+            >
+              {syncingCount > 0 ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Guardando…
+                </>
+              ) : cloudError ? (
+                <>
+                  <CloudOff className="w-3.5 h-3.5" />
+                  Reintentar
+                </>
+              ) : (
+                <>
+                  <Cloud className="w-3.5 h-3.5" />
+                  {realtimeConnected ? 'En vivo' : 'Nube OK'}
+                </>
+              )}
+            </button>
+
             <button
               type="button"
               onClick={() =>
@@ -178,23 +379,66 @@ export default function App() {
               )}
             </button>
           </nav>
-          {/* Mobile sound toggle in header */}
-          <button
-            type="button"
-            onClick={() =>
-              setState((prev) => ({ ...prev, soundEnabled: !prev.soundEnabled }))
-            }
-            title={state.soundEnabled ? 'Silenciar efectos de sonido' : 'Activar sonidos de ruleta'}
-            className="sm:hidden p-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 hover:text-amber-300 cursor-pointer"
-          >
-            {state.soundEnabled ? (
-              <Volume2 className="w-4 h-4" />
-            ) : (
-              <VolumeX className="w-4 h-4 text-slate-500" />
-            )}
-          </button>
+
+          {/* Mobile right controls */}
+          <div className="sm:hidden flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={loadFromCloud}
+              title="Sincronizar nube"
+              className={`px-2 py-1.5 rounded-xl text-[11px] font-bold border flex items-center gap-1 cursor-pointer ${
+                cloudError
+                  ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                  : syncingCount > 0
+                  ? 'bg-amber-500/15 border-amber-400/40 text-amber-200'
+                  : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+              }`}
+            >
+              {syncingCount > 0 ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : cloudError ? (
+                <CloudOff className="w-3.5 h-3.5" />
+              ) : (
+                <Cloud className="w-3.5 h-3.5" />
+              )}
+              <span>{syncingCount > 0 ? '…' : realtimeConnected ? 'En vivo' : 'Nube'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                setState((prev) => ({ ...prev, soundEnabled: !prev.soundEnabled }))
+              }
+              className="p-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 hover:text-amber-300 cursor-pointer"
+            >
+              {state.soundEnabled ? (
+                <Volume2 className="w-4 h-4" />
+              ) : (
+                <VolumeX className="w-4 h-4 text-slate-500" />
+              )}
+            </button>
+          </div>
         </div>
       </header>
+
+      {/* Cloud error banner if offline */}
+      {cloudError && (
+        <div className="bg-rose-500/15 border-b border-rose-500/30 px-4 py-2.5">
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs text-rose-200">
+            <span className="flex items-center gap-2 font-semibold">
+              <CloudOff className="w-4 h-4 text-rose-400 shrink-0" />
+              {cloudError}
+            </span>
+            <button
+              type="button"
+              onClick={loadFromCloud}
+              className="px-3 py-1 rounded-lg bg-rose-500/25 hover:bg-rose-500/35 font-bold flex items-center gap-1 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Reintentar conexión
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main Content */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-4 py-5 sm:py-8 pb-24 sm:pb-8">
@@ -202,27 +446,28 @@ export default function App() {
         {nav === 'home' && (
           <div className="space-y-8">
             {/* Hero */}
-            <section className="rounded-3xl bg-gradient-to-br from-slate-900 via-slate-900/95 to-emerald-950/40 border border-slate-800 p-6 sm:p-8 shadow-2xl relative overflow-hidden">
+            <section className="rounded-3xl bg-gradient-to-br from-slate-900 via-slate-900/95 to-emerald-950/40 border border-slate-800 p-5 sm:p-8 shadow-2xl relative overflow-hidden">
               <div className="max-w-3xl space-y-3 relative z-10">
                 <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/15 border border-amber-400/35 text-amber-300 text-xs font-bold">
                   <Sparkles className="w-3.5 h-3.5" />
-                  Plataforma Oficial · Ruletas Ponderadas + Guía Paso a Paso + Historial
+                  Base de Datos en la Nube · Sincronización en Tiempo Real
                 </div>
                 <h1 className="font-display font-black text-3xl sm:text-5xl text-white tracking-tight">
                   Organiza el <span className="text-amber-400">Mundial FIFA</span> y la{' '}
                   <span className="text-violet-400">Liga Habitual</span> sin dilemas
                 </h1>
                 <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
-                  Todo automatizado para <strong>{state.defaultPlayers.map((p) => p.name).join(', ')}</strong>:
-                  ruletas integradas con probabilidades exactas, calendario justo, tabla con desempates
-                  estrictos, vetos en la Gran Final y estadísticas históricas guardadas automáticamente.
+                  Todo automatizado y sincronizado en vivo para{' '}
+                  <strong>{state.defaultPlayers.map((p) => p.name).join(', ')}</strong>: ruletas
+                  ponderadas, calendario justo, tabla con desempates estrictos, ventaja de eliminaciones
+                  en la Gran Final e historial guardado en la nube.
                 </p>
               </div>
 
               {/* 2 Flagship Mode Cards */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-7 relative z-10">
                 {/* World Cup Card */}
-                <div className="p-6 rounded-2xl bg-slate-950/80 border border-amber-500/35 hover:border-amber-400/70 transition flex flex-col justify-between gap-4 shadow-xl">
+                <div className="p-5 sm:p-6 rounded-2xl bg-slate-950/80 border border-amber-500/35 hover:border-amber-400/70 transition flex flex-col justify-between gap-4 shadow-xl">
                   <div className="space-y-2.5">
                     <div className="flex items-center justify-between">
                       <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-400/40">
@@ -254,7 +499,7 @@ export default function App() {
                 </div>
 
                 {/* Regular League Card */}
-                <div className="p-6 rounded-2xl bg-slate-950/80 border border-violet-500/35 hover:border-violet-400/70 transition flex flex-col justify-between gap-4 shadow-xl">
+                <div className="p-5 sm:p-6 rounded-2xl bg-slate-950/80 border border-violet-500/35 hover:border-violet-400/70 transition flex flex-col justify-between gap-4 shadow-xl">
                   <div className="space-y-2.5">
                     <div className="flex items-center justify-between">
                       <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-violet-500/20 text-violet-300 border border-violet-400/40">
@@ -442,10 +687,10 @@ export default function App() {
             defaultPlayers={state.defaultPlayers}
             soundEnabled={state.soundEnabled}
             onUpdateNationalTemplate={(teams) =>
-              setState((prev) => ({ ...prev, nationalPoolTemplate: teams }))
+              handleUpdateTemplates({ nationalPoolTemplate: teams })
             }
             onUpdateClubTemplate={(teams) =>
-              setState((prev) => ({ ...prev, clubPoolTemplate: teams }))
+              handleUpdateTemplates({ clubPoolTemplate: teams })
             }
           />
         )}
@@ -456,10 +701,7 @@ export default function App() {
             state={state}
             onOpenTournament={handleOpenTournament}
             onDeleteTournament={handleDeleteTournament}
-            onImportState={(imported) => {
-              setState(imported);
-              setNav('history');
-            }}
+            onImportState={handleImportState}
           />
         )}
       </main>
@@ -467,8 +709,8 @@ export default function App() {
       {/* Footer */}
       <footer className="border-t border-slate-800/70 py-4 px-4 pb-24 sm:pb-4 text-center text-[11px] text-slate-500">
         <span className="inline-flex items-center gap-1.5">
-          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-          Plataforma Mundial FIFA · Optimizada para móvil y escritorio.
+          <Cloud className="w-3.5 h-3.5 text-emerald-500" />
+          Datos guardados 100% en la nube (Supabase Postgres) con sincronización en tiempo real.
         </span>
       </footer>
 

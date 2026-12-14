@@ -2,35 +2,7 @@ import { AppState } from '../types';
 import { DEFAULT_CLUB_TEAMS, DEFAULT_NATIONAL_TEAMS, DEFAULT_PLAYERS } from '../data/defaultPools';
 import { cloneTeams } from './tournamentEngine';
 
-const STORAGE_KEY = 'mundial_fifa_platform_v1';
-
-export function getInitialState(): AppState {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<AppState>;
-      return {
-        tournaments: Array.isArray(parsed.tournaments) ? parsed.tournaments : [],
-        activeTournamentId: parsed.activeTournamentId ?? null,
-        defaultPlayers:
-          Array.isArray(parsed.defaultPlayers) && parsed.defaultPlayers.length === 3
-            ? parsed.defaultPlayers
-            : DEFAULT_PLAYERS.map((p) => ({ ...p })),
-        nationalPoolTemplate:
-          Array.isArray(parsed.nationalPoolTemplate) && parsed.nationalPoolTemplate.length > 0
-            ? parsed.nationalPoolTemplate
-            : cloneTeams(DEFAULT_NATIONAL_TEAMS),
-        clubPoolTemplate:
-          Array.isArray(parsed.clubPoolTemplate) && parsed.clubPoolTemplate.length > 0
-            ? parsed.clubPoolTemplate
-            : cloneTeams(DEFAULT_CLUB_TEAMS),
-        soundEnabled: parsed.soundEnabled ?? true,
-      };
-    }
-  } catch (err) {
-    console.error('Error loading saved state:', err);
-  }
-
+export function getEmptyAppState(): AppState {
   return {
     tournaments: [],
     activeTournamentId: null,
@@ -41,19 +13,11 @@ export function getInitialState(): AppState {
   };
 }
 
-export function saveState(state: AppState): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  } catch (err) {
-    console.error('Error saving state:', err);
-  }
-}
-
 export function exportStateAsJson(state: AppState): string {
   return JSON.stringify(
     {
       app: 'MundialFIFAPlatform',
-      version: 1,
+      version: 2,
       exportedAt: new Date().toISOString(),
       data: state,
     },
