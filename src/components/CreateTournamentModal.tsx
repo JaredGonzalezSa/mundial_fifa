@@ -1,10 +1,20 @@
-import React, { useState } from 'react';
-import { Trophy, Shield, X, Users, Sliders, Sparkles } from 'lucide-react';
-import { Player, TournamentMode, WorldCupConfig } from '../types';
+import React, { useMemo, useState } from 'react';
+import { Trophy, Shield, X, Users, Sliders, Sparkles, ShieldBan, Info } from 'lucide-react';
+import {
+  Player,
+  TeamEntry,
+  ThirdPlaceSanction,
+  Tournament,
+  TournamentMode,
+  WorldCupConfig,
+} from '../types';
 import { DEFAULT_WC_CONFIG } from '../data/defaultPools';
+import { computePendingThirdPlaceSanction } from '../utils/tournamentEngine';
 
 interface CreateTournamentModalProps {
   defaultPlayers: Player[];
+  existingTournaments: Tournament[];
+  clubPoolTemplate: TeamEntry[];
   initialMode?: TournamentMode;
   onClose: () => void;
   onCreate: (params: {
@@ -12,11 +22,15 @@ interface CreateTournamentModalProps {
     name: string;
     players: Player[];
     wcConfig: WorldCupConfig;
+    sanctionRuleEnabled: boolean;
+    thirdPlaceSanction?: ThirdPlaceSanction;
   }) => void;
 }
 
 export const CreateTournamentModal: React.FC<CreateTournamentModalProps> = ({
   defaultPlayers,
+  existingTournaments,
+  clubPoolTemplate,
   initialMode = 'world_cup',
   onClose,
   onCreate,
@@ -29,6 +43,15 @@ export const CreateTournamentModal: React.FC<CreateTournamentModalProps> = ({
   );
   const [players, setPlayers] = useState<Player[]>(defaultPlayers.map((p) => ({ ...p })));
   const [wcConfig, setWcConfig] = useState<WorldCupConfig>({ ...DEFAULT_WC_CONFIG });
+  const [sanctionRuleEnabled, setSanctionRuleEnabled] = useState<boolean>(true);
+
+  const pendingSanction = useMemo(
+    () =>
+      mode === 'regular_league'
+        ? computePendingThirdPlaceSanction(existingTournaments, players, clubPoolTemplate)
+        : undefined,
+    [mode, existingTournaments, players, clubPoolTemplate]
+  );
 
   const handleModeSwitch = (m: TournamentMode) => {
     setMode(m);
@@ -52,6 +75,8 @@ export const CreateTournamentModal: React.FC<CreateTournamentModalProps> = ({
       name: name.trim() || (mode === 'world_cup' ? 'Mundial FIFA' : 'Liga Habitual'),
       players: cleanedPlayers,
       wcConfig,
+      sanctionRuleEnabled,
+      thirdPlaceSanction: mode === 'regular_league' ? pendingSanction : undefined,
     });
   };
 
@@ -241,6 +266,64 @@ export const CreateTournamentModal: React.FC<CreateTournamentModalProps> = ({
                 Día 3 (Semi y Final): Solo Niveles Élite y Fuerte
               </label>
             </div>
+          </div>
+        )}
+
+        {/* Regular League 3rd-place Sanction Rule Info */}
+        {mode === 'regular_league' && (
+          <div className="space-y-3">
+            {pendingSanction ? (
+              <div className="p-4 rounded-xl bg-rose-500/15 border border-rose-400/45 space-y-2.5">
+                <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-rose-300">
+                  <ShieldBan className="w-4 h-4 text-rose-400 shrink-0" />
+                  Sanción de 3.º Lugar Activa (Solo en este torneo)
+                </div>
+                <p className="text-xs text-slate-200 leading-relaxed">
+                  <strong className="text-white">{pendingSanction.playerName}</strong> terminó en{' '}
+                  <strong>3.º lugar</strong> en «{pendingSanction.sourceTournamentName}». Para este
+                  torneo (y solo este), quedan eliminados de su ruleta estos 5 clubes:
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {pendingSanction.bannedTeamNames.map((clubName) => (
+                    <span
+                      key={clubName}
+                      className="px-2 py-0.5 rounded-md bg-rose-950/80 border border-rose-500/40 text-[11px] font-bold text-rose-200 line-through"
+                    >
+                      {clubName}
+                    </span>
+                  ))}
+                </div>
+                <p className="text-[11px] text-rose-200/80">
+                  Orden Club → Nombre: si sale uno de estos 5 clubes, {pendingSanction.playerName} queda
+                  excluido de ese giro de nombres; y si sortea de último, estos 5 clubes no aparecerán en
+                  su ruleta.
+                </p>
+              </div>
+            ) : (
+              <div className="p-4 rounded-xl bg-violet-500/10 border border-violet-400/30 space-y-2">
+                <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-violet-300">
+                  <Info className="w-4 h-4 text-violet-400 shrink-0" />
+                  Regla de Sanción al 3.º Lugar + Sin Equipos Repetidos
+                </div>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Este torneo inicia <strong>limpio</strong> (no arrastra sanciones del historial
+                  anterior). Ningún club que salga en la Vuelta 1 podrá repetirse en la Vuelta 2.
+                </p>
+                <label className="flex items-start gap-2 text-xs text-slate-200 cursor-pointer pt-1">
+                  <input
+                    type="checkbox"
+                    checked={sanctionRuleEnabled}
+                    onChange={(e) => setSanctionRuleEnabled(e.target.checked)}
+                    className="rounded accent-violet-400 mt-0.5"
+                  />
+                  <span>
+                    Aplicar sanción al <strong>3.º lugar</strong> de este torneo para la{' '}
+                    <strong>próxima</strong> Liga Habitual (se le quitan PSG, Barça, Real Madrid,
+                    Manchester City y Bayern Múnich solo en el próximo torneo).
+                  </span>
+                </label>
+              </div>
+            )}
           </div>
         )}
 

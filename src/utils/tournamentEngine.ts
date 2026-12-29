@@ -6,6 +6,7 @@ import {
   Player,
   StandingRow,
   TeamEntry,
+  ThirdPlaceSanction,
   Tournament,
   WorldCupConfig,
 } from '../types';
@@ -43,10 +44,136 @@ export function createWorldCupTournament(
   };
 }
 
+export const DEFAULT_SANCTION_CLUB_IDS = [
+  'club-psg',
+  'club-barcelona',
+  'club-real-madrid',
+  'club-man-city',
+  'club-bayern',
+] as const;
+
+function normalizeClubName(name: string): string {
+  return name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+export function isBigFiveSanctionClub(team: TeamEntry): boolean {
+  if ((DEFAULT_SANCTION_CLUB_IDS as readonly string[]).includes(team.id)) {
+    return true;
+  }
+  const n = normalizeClubName(team.name);
+  return (
+    n.includes('paris saint-germain') ||
+    n === 'psg' ||
+    n.includes('(psg)') ||
+    n.includes('barcelona') ||
+    n.includes('barca') ||
+    n.includes('real madrid') ||
+    n.includes('manchester city') ||
+    n === 'city' ||
+    n.includes('bayern')
+  );
+}
+
+export function isTeamBannedBySanction(
+  team: TeamEntry,
+  sanction?: ThirdPlaceSanction
+): boolean {
+  if (!sanction) return false;
+  if (sanction.bannedTeamIds.includes(team.id)) return true;
+  const n = normalizeClubName(team.name);
+  return sanction.bannedTeamNames.some((bName) => normalizeClubName(bName) === n);
+}
+
+export function resolveSanctionedClubsFromPool(clubPool: TeamEntry[]): TeamEntry[] {
+  return clubPool.filter((t) => isBigFiveSanctionClub(t));
+}
+
+/**
+ * Checks whether the NEXT new Regular League tournament should apply
+ * the 3rd-place sanction (removing PSG, FC Barcelona, Real Madrid, Man City, Bayern Munich).
+ *
+ * Rules:
+ * - Only applies starting from tournaments created WITH sanctionRuleEnabled === true
+ *   (ignores all older historical tournaments).
+ * - Only applies ONCE (for the very next tournament after the completed one).
+ */
+export function computePendingThirdPlaceSanction(
+  existingTournaments: Tournament[],
+  newPlayers: Player[],
+  clubPool: TeamEntry[]
+): ThirdPlaceSanction | undefined {
+  const completedLeagues = existingTournaments
+    .filter((t) => t.mode === 'regular_league' && t.status === 'completed')
+    .sort((a, b) => {
+      const timeA = new Date(a.completedAt ?? a.createdAt).getTime();
+      const timeB = new Date(b.completedAt ?? b.createdAt).getTime();
+      return timeB - timeA;
+    });
+
+  const latest = completedLeagues[0];
+  if (!latest || !latest.sanctionRuleEnabled || !latest.thirdPlaceId) {
+    return undefined;
+  }
+
+  // Ensure this sanction has NOT already been served in another tournament
+  const alreadyServed = existingTournaments.some(
+    (t) =>
+      t.mode === 'regular_league' &&
+      t.thirdPlaceSanction?.sourceTournamentId === latest.id
+  );
+  if (alreadyServed) {
+    return undefined;
+  }
+
+  const prevThirdPlayer = latest.players.find((p) => p.id === latest.thirdPlaceId);
+  if (!prevThirdPlayer) return undefined;
+
+  // Match to current players (by ID first, then normalized name)
+  const matchedPlayer =
+    newPlayers.find((p) => p.id === prevThirdPlayer.id) ??
+    newPlayers.find(
+      (p) => normalizeClubName(p.name) === normalizeClubName(prevThirdPlayer.name)
+    );
+  if (!matchedPlayer) return undefined;
+
+  const bannedClubs = resolveSanctionedClubsFromPool(clubPool);
+  const bannedTeamIds =
+    bannedClubs.length > 0
+      ? bannedClubs.map((c) => c.id)
+      : [...DEFAULT_SANCTION_CLUB_IDS];
+  const bannedTeamNames =
+    bannedClubs.length > 0
+      ? bannedClubs.map((c) => c.name)
+      : [
+          'Paris Saint-Germain (PSG)',
+          'FC Barcelona',
+          'Real Madrid',
+          'Manchester City',
+          'Bayern Múnich',
+        ];
+
+  return {
+    playerId: matchedPlayer.id,
+    playerName: matchedPlayer.name,
+    bannedTeamIds,
+    bannedTeamNames,
+    sourceTournamentId: latest.id,
+    sourceTournamentName: latest.name,
+  };
+}
+
 export function createRegularLeagueTournament(
   name: string,
   players: Player[],
-  teamPool: TeamEntry[]
+  teamPool: TeamEntry[],
+  options?: {
+    sanctionRuleEnabled?: boolean;
+    thirdPlaceSanction?: ThirdPlaceSanction;
+  }
 ): Tournament {
   return {
     id: uid('lg'),
@@ -60,6 +187,8 @@ export function createRegularLeagueTournament(
     round1Setup: { round: 1, step: 'draw_t1' },
     round2Setup: { round: 2, step: 'draw_t1' },
     leagueMatches: [],
+    sanctionRuleEnabled: options?.sanctionRuleEnabled ?? true,
+    thirdPlaceSanction: options?.thirdPlaceSanction,
   };
 }
 

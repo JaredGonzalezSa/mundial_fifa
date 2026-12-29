@@ -17,7 +17,15 @@ import {
   Loader2,
   RefreshCw,
 } from 'lucide-react';
-import { AppState, Player, TeamEntry, Tournament, TournamentMode, WorldCupConfig } from './types';
+import {
+  AppState,
+  Player,
+  TeamEntry,
+  ThirdPlaceSanction,
+  Tournament,
+  TournamentMode,
+  WorldCupConfig,
+} from './types';
 import { getEmptyAppState } from './utils/storage';
 import {
   deleteTournamentCloud,
@@ -149,16 +157,23 @@ export default function App() {
     name,
     players,
     wcConfig,
+    sanctionRuleEnabled,
+    thirdPlaceSanction,
   }: {
     mode: TournamentMode;
     name: string;
     players: Player[];
     wcConfig: WorldCupConfig;
+    sanctionRuleEnabled: boolean;
+    thirdPlaceSanction?: ThirdPlaceSanction;
   }) => {
     const newTournament =
       mode === 'world_cup'
         ? createWorldCupTournament(name, players, state.nationalPoolTemplate, wcConfig)
-        : createRegularLeagueTournament(name, players, state.clubPoolTemplate);
+        : createRegularLeagueTournament(name, players, state.clubPoolTemplate, {
+            sanctionRuleEnabled,
+            thirdPlaceSanction,
+          });
 
     const nextSettings = {
       defaultPlayers: players,
@@ -756,6 +771,8 @@ export default function App() {
       {createModalMode && (
         <CreateTournamentModal
           defaultPlayers={state.defaultPlayers}
+          existingTournaments={state.tournaments}
+          clubPoolTemplate={state.clubPoolTemplate}
           initialMode={createModalMode}
           onClose={() => setCreateModalMode(null)}
           onCreate={handleCreateTournament}

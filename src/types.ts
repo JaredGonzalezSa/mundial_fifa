@@ -108,6 +108,15 @@ export type LeaguePhase =
   | 'tiebreaker'
   | 'completed';
 
+export interface ThirdPlaceSanction {
+  playerId: string;
+  playerName: string;
+  bannedTeamIds: string[];
+  bannedTeamNames: string[];
+  sourceTournamentId: string;
+  sourceTournamentName: string;
+}
+
 export type TournamentMode = 'world_cup' | 'regular_league';
 
 export interface Tournament {
@@ -148,6 +157,8 @@ export interface Tournament {
   round2Setup?: LeagueRoundSetup;
   leagueMatches?: Match[];
   leagueTiebreaker?: Match;
+  sanctionRuleEnabled?: boolean;
+  thirdPlaceSanction?: ThirdPlaceSanction;
 }
 
 export interface StandingRow {

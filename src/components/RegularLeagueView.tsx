@@ -10,11 +10,14 @@ import {
   CheckCircle2,
   AlertTriangle,
   Shuffle,
+  ShieldBan,
+  Ban,
 } from 'lucide-react';
 import { LeagueRoundSetup, Match, MatchResult, Tournament } from '../types';
 import {
   buildLeagueRoundMatches,
   computeStandings,
+  isTeamBannedBySanction,
   uid,
 } from '../utils/tournamentEngine';
 import { DEFAULT_CLUB_TEAMS } from '../data/defaultPools';
@@ -83,13 +86,60 @@ export const RegularLeagueView: React.FC<RegularLeagueViewProps> = ({
     });
   };
 
-  const getAvailableClubsForSetup = (setup: LeagueRoundSetup) => {
-    const usedIds = [setup.slot1?.team.id, setup.slot2?.team.id, setup.slot3?.team.id].filter(
-      Boolean
-    ) as string[];
+  const sanction = tournament.thirdPlaceSanction;
+
+  // Collect ALL club IDs already drawn across Vuelta 1, Vuelta 2, matches, and tiebreaker
+  const usedClubIdsAcrossTournament = useMemo(() => {
+    const ids = new Set<string>();
+    const setups = [tournament.round1Setup, tournament.round2Setup];
+    for (const s of setups) {
+      if (s?.slot1?.team.id) ids.add(s.slot1.team.id);
+      if (s?.slot2?.team.id) ids.add(s.slot2.team.id);
+      if (s?.slot3?.team.id) ids.add(s.slot3.team.id);
+    }
+    for (const m of tournament.leagueMatches ?? []) {
+      if (m.homeTeam?.id) ids.add(m.homeTeam.id);
+      if (m.awayTeam?.id) ids.add(m.awayTeam.id);
+    }
+    if (tournament.leagueTiebreaker?.homeTeam?.id) {
+      ids.add(tournament.leagueTiebreaker.homeTeam.id);
+    }
+    if (tournament.leagueTiebreaker?.awayTeam?.id) {
+      ids.add(tournament.leagueTiebreaker.awayTeam.id);
+    }
+    return Array.from(ids);
+  }, [
+    tournament.round1Setup,
+    tournament.round2Setup,
+    tournament.leagueMatches,
+    tournament.leagueTiebreaker,
+  ]);
+
+  const getAvailableClubsForSetup = (
+    setup: LeagueRoundSetup,
+    targetPlayerId?: string
+  ) => {
+    const usedIds = new Set<string>(usedClubIdsAcrossTournament);
+    if (setup.slot1?.team.id) usedIds.add(setup.slot1.team.id);
+    if (setup.slot2?.team.id) usedIds.add(setup.slot2.team.id);
+    if (setup.slot3?.team.id) usedIds.add(setup.slot3.team.id);
+
+    const isTargetSanctioned =
+      Boolean(targetPlayerId && sanction && sanction.playerId === targetPlayerId);
+
     const enabled = tournament.teamPool.filter((t) => t.enabled);
-    const filtered = enabled.filter((t) => !usedIds.includes(t.id));
-    return filtered.length > 0 ? filtered : enabled;
+    const filtered = enabled.filter((t) => {
+      if (usedIds.has(t.id)) return false;
+      if (isTargetSanctioned && isTeamBannedBySanction(t, sanction)) return false;
+      return true;
+    });
+
+    if (filtered.length > 0) return filtered;
+    // Fallback if pool somehow ran dry: still respect sanction for target player
+    const fallback = enabled.filter(
+      (t) => !(isTargetSanctioned && isTeamBannedBySanction(t, sanction))
+    );
+    return fallback.length > 0 ? fallback : enabled;
   };
 
   const handleDrawSpinResult = (item: WheelItem) => {
@@ -363,6 +413,30 @@ export const RegularLeagueView: React.FC<RegularLeagueViewProps> = ({
             );
           })}
         </div>
+
+        {/* Active 3rd-Place Sanction Banner */}
+        {sanction && (
+          <div className="mt-4 p-3.5 rounded-xl bg-rose-500/12 border border-rose-500/35 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-start gap-2.5">
+              <ShieldBan className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <div className="text-xs text-rose-100">
+                <strong className="text-rose-300">Sanción de 3.º lugar activa (solo este torneo):</strong>{' '}
+                <strong>{sanction.playerName}</strong> (3.º en «{sanction.sourceTournamentName}») tiene
+                vetados estos 5 clubes de su ruleta:
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {sanction.bannedTeamNames.map((bName) => (
+                <span
+                  key={bName}
+                  className="px-2 py-0.5 rounded bg-rose-950/80 border border-rose-500/35 text-[11px] font-bold text-rose-200 line-through"
+                >
+                  {bName}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* ================= DRAW PHASE (ROUND 1 OR ROUND 2) ================= */}
@@ -373,9 +447,27 @@ export const RegularLeagueView: React.FC<RegularLeagueViewProps> = ({
               const guide = getDrawGuide(activeSetup);
               if (!guide) return null;
 
+              const thirdRemainingPlayer = tournament.players.find(
+                (p) => p.id !== activeSetup.slot1?.playerId && p.id !== activeSetup.slot2?.playerId
+              );
+
+              const isTempTeamBannedForSanctioned = Boolean(
+                sanction &&
+                  activeSetup.tempTeam &&
+                  isTeamBannedBySanction(activeSetup.tempTeam, sanction)
+              );
+
               let wheelItems: WheelItem[] = [];
+              let sanctionNotice: string | null = null;
+              let autoAssignCandidate: { id: string; name: string } | null = null;
+
               if (guide.wheelType === 'club') {
-                wheelItems = getAvailableClubsForSetup(activeSetup).map((t) => ({
+                const targetPlayerId =
+                  activeSetup.step === 'draw_t3' ? thirdRemainingPlayer?.id : undefined;
+                if (targetPlayerId && sanction && targetPlayerId === sanction.playerId) {
+                  sanctionNotice = `Sanción activa para ${sanction.playerName}: los 5 clubes vetados (PSG, Barça, Real Madrid, Man City y Bayern Múnich) fueron removidos de esta ruleta.`;
+                }
+                wheelItems = getAvailableClubsForSetup(activeSetup, targetPlayerId).map((t) => ({
                   id: t.id,
                   label: t.name,
                   icon: t.icon,
@@ -386,15 +478,33 @@ export const RegularLeagueView: React.FC<RegularLeagueViewProps> = ({
                 const alreadyAssigned = [activeSetup.slot1?.playerId, activeSetup.slot2?.playerId].filter(
                   Boolean
                 );
-                wheelItems = tournament.players
-                  .filter((p) => !alreadyAssigned.includes(p.id))
-                  .map((p) => ({
-                    id: p.id,
-                    label: p.name,
-                    icon: '🎮',
-                    color: p.avatarColor,
-                    weight: 1,
-                  }));
+                let eligiblePlayers = tournament.players.filter(
+                  (p) => !alreadyAssigned.includes(p.id)
+                );
+
+                if (
+                  isTempTeamBannedForSanctioned &&
+                  sanction &&
+                  eligiblePlayers.some((p) => p.id === sanction.playerId)
+                ) {
+                  eligiblePlayers = eligiblePlayers.filter((p) => p.id !== sanction.playerId);
+                  sanctionNotice = `Sanción aplicada: ${sanction.playerName} tiene vetado a ${activeSetup.tempTeam?.icon} ${activeSetup.tempTeam?.name} en este torneo y queda excluido de este giro.`;
+                }
+
+                if (eligiblePlayers.length === 1) {
+                  autoAssignCandidate = {
+                    id: eligiblePlayers[0].id,
+                    name: eligiblePlayers[0].name,
+                  };
+                }
+
+                wheelItems = eligiblePlayers.map((p) => ({
+                  id: p.id,
+                  label: p.name,
+                  icon: '🎮',
+                  color: p.avatarColor,
+                  weight: 1,
+                }));
               } else {
                 const candidates = [activeSetup.slot1?.playerId, activeSetup.slot2?.playerId].filter(
                   Boolean
@@ -412,7 +522,7 @@ export const RegularLeagueView: React.FC<RegularLeagueViewProps> = ({
 
               return (
                 <>
-                  <div className="mb-5 p-3.5 rounded-xl bg-violet-500/15 border border-violet-400/30">
+                  <div className="mb-4 p-3.5 rounded-xl bg-violet-500/15 border border-violet-400/30">
                     <div className="text-[11px] font-extrabold uppercase tracking-wider text-violet-300 flex items-center gap-1.5">
                       <Shuffle className="w-3.5 h-3.5" />
                       {guide.title}
@@ -420,12 +530,52 @@ export const RegularLeagueView: React.FC<RegularLeagueViewProps> = ({
                     <p className="text-sm font-bold text-white mt-1">{guide.desc}</p>
                   </div>
 
-                  <RouletteWheel
-                    items={wheelItems}
-                    spinButtonLabel={guide.btnLabel}
-                    soundEnabled={soundEnabled}
-                    onResult={handleDrawSpinResult}
-                  />
+                  {sanctionNotice && (
+                    <div className="mb-4 p-3 rounded-xl bg-rose-500/15 border border-rose-400/40 text-xs text-rose-200 flex items-start gap-2">
+                      <ShieldBan className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                      <span>{sanctionNotice}</span>
+                    </div>
+                  )}
+
+                  {autoAssignCandidate && activeSetup.tempTeam ? (
+                    <div className="p-6 rounded-2xl bg-slate-950/90 border border-amber-400/45 text-center space-y-4">
+                      <div className="text-5xl">{activeSetup.tempTeam.icon}</div>
+                      <div>
+                        <div className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                          Asignación Automática por Sanción
+                        </div>
+                        <div className="font-display font-black text-2xl text-white mt-1">
+                          {activeSetup.tempTeam.name} → {autoAssignCandidate.name}
+                        </div>
+                        <p className="text-xs text-slate-300 mt-1 max-w-md mx-auto">
+                          Como {sanction?.playerName} no puede recibir este club, el único jugador
+                          disponible para recibirlo es <strong>{autoAssignCandidate.name}</strong>.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleDrawSpinResult({
+                            id: autoAssignCandidate!.id,
+                            label: autoAssignCandidate!.name,
+                            color: '#8b5cf6',
+                            weight: 1,
+                          })
+                        }
+                        className="px-6 py-3 rounded-xl font-display font-bold text-sm bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 shadow-lg hover:brightness-110 transition inline-flex items-center gap-2 cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        Confirmar {activeSetup.tempTeam.name} para {autoAssignCandidate.name}
+                      </button>
+                    </div>
+                  ) : (
+                    <RouletteWheel
+                      items={wheelItems}
+                      spinButtonLabel={guide.btnLabel}
+                      soundEnabled={soundEnabled}
+                      onResult={handleDrawSpinResult}
+                    />
+                  )}
                 </>
               );
             })()}
@@ -475,6 +625,36 @@ export const RegularLeagueView: React.FC<RegularLeagueViewProps> = ({
 
             {activeRoundNum === 2 && (
               <StandingsTable rows={standings} mode="regular_league" title="Tabla tras Vuelta 1" />
+            )}
+
+            {/* Clubs already drawn and locked for the whole tournament */}
+            {usedClubIdsAcrossTournament.length > 0 && (
+              <div className="rounded-2xl bg-slate-900/70 border border-slate-800 p-4 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+                    <Ban className="w-3.5 h-3.5 text-rose-400" />
+                    Clubes ya salidos (bloqueados todo el torneo):
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    {usedClubIdsAcrossTournament.length} usados
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {usedClubIdsAcrossTournament.map((id) => {
+                    const t = tournament.teamPool.find((x) => x.id === id);
+                    if (!t) return null;
+                    return (
+                      <span
+                        key={id}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-400 line-through"
+                      >
+                        <span>{t.icon}</span>
+                        <span>{t.name}</span>
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
             )}
           </div>
         </div>
@@ -624,17 +804,21 @@ export const RegularLeagueView: React.FC<RegularLeagueViewProps> = ({
 
           {!tournament.leagueTiebreaker.homeTeam ? (
             <RouletteWheel
-              items={tournament.teamPool
-                .filter((t) => t.enabled)
-                .map((t) => ({ id: t.id, label: t.name, icon: t.icon, color: t.color, weight: t.weight }))}
+              items={getAvailableClubsForSetup(
+                { round: 2, step: 'done' },
+                tournament.leagueTiebreaker.homePlayerId
+              ).map((t) => ({ id: t.id, label: t.name, icon: t.icon, color: t.color, weight: t.weight }))}
               title={`Club para ${getPlayer(tournament.leagueTiebreaker.homePlayerId)?.name}`}
               soundEnabled={soundEnabled}
               onResult={(item) => handleTbSpin('home', item)}
             />
           ) : !tournament.leagueTiebreaker.awayTeam ? (
             <RouletteWheel
-              items={tournament.teamPool
-                .filter((t) => t.enabled && t.id !== tournament.leagueTiebreaker?.homeTeam?.id)
+              items={getAvailableClubsForSetup(
+                { round: 2, step: 'done' },
+                tournament.leagueTiebreaker.awayPlayerId
+              )
+                .filter((t) => t.id !== tournament.leagueTiebreaker?.homeTeam?.id)
                 .map((t) => ({ id: t.id, label: t.name, icon: t.icon, color: t.color, weight: t.weight }))}
               title={`Club para ${getPlayer(tournament.leagueTiebreaker.awayPlayerId)?.name}`}
               soundEnabled={soundEnabled}
@@ -684,6 +868,20 @@ export const RegularLeagueView: React.FC<RegularLeagueViewProps> = ({
                 </div>
               </div>
             </div>
+
+            {tournament.sanctionRuleEnabled && tournament.thirdPlaceId && (
+              <div className="max-w-2xl mx-auto mt-4 p-4 rounded-2xl bg-rose-500/15 border border-rose-400/40 text-left flex items-start gap-3">
+                <ShieldBan className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+                <div className="text-xs sm:text-sm text-rose-100">
+                  <strong className="text-rose-300 block mb-0.5">
+                    Sanción para la próxima Liga Habitual:
+                  </strong>
+                  <strong>{getPlayer(tournament.thirdPlaceId)?.name}</strong> quedó en 3.º puesto. En
+                  la próxima Liga Habitual que creen (y solo en esa), se le quitarán de su ruleta:{' '}
+                  <strong>PSG, FC Barcelona, Real Madrid, Manchester City y Bayern Múnich</strong>.
+                </div>
+              </div>
+            )}
           </div>
 
           <StandingsTable rows={standings} mode="regular_league" title="Tabla Final (6 Partidos)" />
@@ -708,6 +906,7 @@ export const RegularLeagueView: React.FC<RegularLeagueViewProps> = ({
             </div>
             <PoolEditor
               teams={tournament.teamPool}
+              usedTeamIds={usedClubIdsAcrossTournament}
               mode="regular_league"
               onChange={(updatedPool) => onUpdate({ ...tournament, teamPool: updatedPool })}
               onResetDefault={() =>
@@ -744,6 +943,18 @@ export const RegularLeagueView: React.FC<RegularLeagueViewProps> = ({
               • En cada vuelta: se sortea Club 1 + Jugador 1, luego Club 2 + Jugador 2 (juegan Partido 1),
               luego Club 3 para el Jugador 3, y finalmente una ruleta de nombres define quién del Partido 1
               juega contra el Jugador 3 en el Partido 2.
+            </p>
+            <p>
+              • <strong>Club que sale, club que se quita:</strong> Una vez que un equipo sale en la
+              Vuelta 1 o Vuelta 2, queda eliminado de la ruleta por el resto del torneo completo (6
+              partidos).
+            </p>
+            <p>
+              • <strong>Sanción al 3.º lugar (solo próximo torneo):</strong> Quien termine en 3.º lugar
+              en una nueva Liga Habitual tendrá eliminados de su ruleta en el siguiente torneo a{' '}
+              <strong>PSG, FC Barcelona, Real Madrid, Manchester City y Bayern Múnich</strong> (en el
+              sorteo Club → Nombre, queda excluido si sale alguno de esos 5 clubes, y si sortea de
+              último se remueven de su ruleta).
             </p>
             <p>
               • <strong>Victoria = 3 pts, Empate = 1 pt</strong>. Se permite empatar y los marcadores son
